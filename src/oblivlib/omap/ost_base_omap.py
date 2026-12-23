@@ -211,7 +211,6 @@ class OstBaseOmap[OmapConfigT: TreeOmapConfig, KeyT, NodeT: Block[object]](
         self._op_rounds = 0
 
     def _finish_op(self) -> None:
-        pending = bool(self._unwritten_leaves)
         self._stage_write_back()
         padding = range(self._op_rounds, self._budget)
         capacity = sum(self._round_width(index) for index in padding)
@@ -219,9 +218,7 @@ class OstBaseOmap[OmapConfigT: TreeOmapConfig, KeyT, NodeT: Block[object]](
         assert self._owed - capacity <= self._carry_limit, "an op left more evictions owed than its budget allows"
         for _ in padding:
             self._start_round([])
-            self._write_paths()
-        if pending and not padding:
-            self._client.send_writes()
+        self._write_paths()
 
     @abstractmethod
     def _build_ods_blocks(self, data: KvList) -> tuple[list[NodeT], Root[KeyT]]:
