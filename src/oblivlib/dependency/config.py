@@ -90,6 +90,8 @@ class StaticOramConfig(OramConfig):
 
 @dataclass(frozen=True, kw_only=True)
 class MulPathOramConfig(OramConfig):
+    """An access that reads ``k`` paths may hold ``k`` times the ``stash_scale`` limit."""
+
     name: str = field(default_factory=unique_name("mul_path_oram"))
 
 
