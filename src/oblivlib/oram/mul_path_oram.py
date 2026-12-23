@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from typing import override
 
 from oblivlib.dependency.config import MulPathOramConfig
 from oblivlib.dependency.types import UNSET, DataMap, Unset
@@ -6,6 +7,11 @@ from oblivlib.oram.path_oram import PathOram
 
 
 class MulPathOram(PathOram[MulPathOramConfig]):
+    @property
+    @override
+    def _stash_limit(self) -> int:
+        return self._stash_capacity * max(1, len(self._unwritten_leaves))
+
     def operate_on_keys(self, key_value_map: Mapping[int, bytes | Unset]) -> DataMap:
         for key, value in key_value_map.items():
             self._require_access(key, value)

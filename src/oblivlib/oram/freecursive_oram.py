@@ -24,24 +24,19 @@ ResetChunk = list[_ResetEntry]
 ResetLeaves = list[ResetChunk]
 
 
-def _split_at_key(chunks: ResetLeaves, key: int) -> tuple[ResetLeaves, _Move, ResetChunk, ResetLeaves]:
-    found = [
-        (index, entry.move)
-        for index, chunk in enumerate(chunks)
-        for entry in chunk
-        if entry.move is not None and entry.move.key == key
-    ]
-    assert found, f"key {key} is in no reset chunk"
-    index, move = found[0]
-    return chunks[:index], move, chunks[index], chunks[index + 1 :]
+def _split_last(chunks: ResetLeaves, key: int) -> tuple[ResetLeaves, ResetChunk, int]:
+    *others, chunk = chunks
+    move = chunk[-1].move
+    assert move is not None and move.key == key, f"key {key} is not the last entry of the reset"
+    return others, chunk, move.leaf
 
 
 def _leaves(chunk: ResetChunk) -> list[int]:
     return [entry.cur_leaf for entry in chunk]
 
 
-def _moves(chunk: ResetChunk, *, skip: int | None = None) -> list[_Move]:
-    return [entry.move for entry in chunk if entry.move is not None and entry.move.key != skip]
+def _moves(chunk: ResetChunk) -> list[_Move]:
+    return [entry.move for entry in chunk if entry.move is not None]
 
 
 class _FreecursiveCounters(Counters):
@@ -59,10 +54,10 @@ class _FreecursiveCounters(Counters):
         else:
             reset = _CSPRNG.random() <= self._reset_prob
         if reset:
-            return fields.set(0, GC, gc + 1), self._reset_leaves(key, word)
+            return fields.set(0, GC, gc + 1), self._reset_leaves(key, word, offset)
         return fields.set(word, self.ic(offset), ic + 1), self._single_entry(key, offset, gc, ic)
 
-    def _reset_leaves(self, key: int, word: int) -> ResetLeaves:
+    def _reset_leaves(self, key: int, word: int, offset: int) -> ResetLeaves:
         num_ic, fields = self.num_ic, self.fields
         gc = fields.get(word, GC)
         ic = [fields.get(word, self.ic(i)) for i in range(num_ic)]
@@ -74,7 +69,7 @@ class _FreecursiveCounters(Counters):
             )
             if self.contains(key * num_ic + i)
             else _ResetEntry(self.random_leaf(), None)
-            for i in range(num_ic)
+            for i in [*(other for other in range(num_ic) if other != offset), offset]
         ]
         return [reset_leaves[i : i + 2] for i in range(0, len(reset_leaves), 2)]
 
@@ -92,27 +87,20 @@ class _FreecursiveCounters(Counters):
 
 class _FreecursivePosMapLevel(CounterPosMapLevel[_FreecursiveCounters]):
     def access(self, cur_key: int, cur_index: int, chunks: ResetLeaves) -> ResetLeaves:
-        before, move, chunk, after = _split_at_key(chunks, cur_key)
-        for other in before:
+        others, chunk, new_leaf = _split_last(chunks, cur_key)
+        for other in others:
             self._pass_paths(_leaves(other), _moves(other))
 
         self._read_paths(_leaves(chunk))
         data = self._require_in_stash(key=cur_key)
         data.word, next_chunks = self._counters.advance(cur_key, data.word, cur_index)
-        data.leaf = move.leaf
-        self._remap(_moves(chunk, skip=cur_key))
+        data.leaf = new_leaf
+        self._remap(_moves(chunk[:-1]))
         self._write_paths()
-
-        for other in after:
-            self._pass_paths(_leaves(other), _moves(other))
         return next_chunks
 
 
 class FreecursiveOram(CounterOram[FreecursiveOramConfig, _FreecursiveCounters, _FreecursivePosMapLevel]):
-    def __init__(self, config: FreecursiveOramConfig):
-        super().__init__(config)
-        self._pending_reset_chunks: ResetLeaves = []
-
     @override
     def _new_counters(self, *, num_data: int, leaf_range: int) -> _FreecursiveCounters:
         return _FreecursiveCounters(self._config, self._prf, num_data=num_data, leaf_range=leaf_range)
@@ -136,18 +124,10 @@ class FreecursiveOram(CounterOram[FreecursiveOramConfig, _FreecursiveCounters, _
 
     @override
     def _operate_on_key_without_eviction(self, key: int, value: bytes | Unset) -> bytes:
-        before, move, chunk, after = _split_at_key(self._get_leaf_from_pos_map(key=key), key)
-        for other in before:
+        others, chunk, new_leaf = _split_last(self._get_leaf_from_pos_map(key=key), key)
+        for other in others:
             self._pass_paths(_leaves(other), _moves(other))
 
-        read_value = self._read_block(key, value, leaves=_leaves(chunk), new_leaf=move.leaf)
-        self._remap(_moves(chunk, skip=key))
-        self._pending_reset_chunks = after
+        read_value = self._read_block(key, value, leaves=_leaves(chunk), new_leaf=new_leaf)
+        self._remap(_moves(chunk[:-1]))
         return read_value
-
-    @override
-    def _write_back(self) -> None:
-        super()._write_back()
-        for chunk in self._pending_reset_chunks:
-            self._pass_paths(_leaves(chunk), _moves(chunk))
-        self._pending_reset_chunks = []

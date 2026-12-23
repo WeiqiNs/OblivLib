@@ -1,10 +1,11 @@
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
 
 from oblivlib.dependency import AesGcm, AvlOmapConfig, BPlusOmapConfig, ContractError, GroupOmapConfig, PathOramConfig
+from oblivlib.dependency.protocol import ReadPath, WritePath
 from oblivlib.omap import AVLOmap, BPlusOmap, GroupOmap, OramOstOmap
 from oblivlib.oram import PathOram
 
@@ -258,21 +259,29 @@ def _op_types(spec, omap, present: list[bytes], absent: list[bytes]) -> dict[str
     return ops
 
 
+def _widths(ops: Sequence[ReadPath | WritePath], exact) -> tuple[int | str, ...]:
+    return tuple(len(op.leaves) if op.label in exact else "oram" for op in ops)
+
+
 class TestOmapObliviousness:
-    def test_every_op_reads_the_same_widths_whatever_the_data(self, omap_spec, recorded_client):
-        shapes: dict[str, set[tuple[tuple[int | str, ...], ...]]] = {}
+    @pytest.mark.parametrize("defer_writes", [True, False], ids=["deferred", "immediate"])
+    def test_every_op_reads_and_writes_the_same_widths_whatever_the_data(
+        self, omap_spec, recorded_client, defer_writes
+    ):
+        shapes: dict[str, set[tuple[tuple[tuple[int | str, ...], tuple[int | str, ...]], ...]]] = {}
         for size in (4, 40):
-            client, recorder = recorded_client()
+            client, recorder = recorded_client(defer_writes=defer_writes)
             omap = omap_spec.make(client=client, num_data=64)
             present = [_b(i) for i in range(0, 2 * size, 2)]
             omap.init_server_storage([(key, key) for key in present])
             exact = omap_spec.exact_labels(omap)
             for name, op in _op_types(omap_spec, omap, present, [_b(i) for i in range(1, 20, 2)]).items():
+                client.flush()
                 before = len(recorder.batches)
                 op()
+                client.flush()
                 shape = tuple(
-                    tuple(len(read.leaves) if read.label in exact else "oram" for read in batch.reads)
-                    for batch in recorder.batches[before:]
+                    (_widths(batch.writes, exact), _widths(batch.reads, exact)) for batch in recorder.batches[before:]
                 )
                 shapes.setdefault(name, set()).add(shape)
             assert omap.search(present[1]) == b"new"
@@ -282,7 +291,8 @@ class TestOmapObliviousness:
             return
         assert len(set().union(*shapes.values())) == 1, shapes
         if omap_spec.ods:
-            assert shapes["search hit"] == {tuple((width,) for width in _round_widths(omap_spec, omap, omap._budget))}
+            widths = [(width,) for width in _round_widths(omap_spec, omap, omap._budget)]
+            assert shapes["search hit"] == {tuple(zip([(), *widths], [*widths, ()], strict=True))}
 
     def test_rounds_never_read_more_paths_than_the_tree_has_leaves(self, omap_spec, recorded_client):
         client, recorder = recorded_client()

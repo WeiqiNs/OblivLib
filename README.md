@@ -4,7 +4,8 @@
 [![codecov](https://codecov.io/gh/WeiqiNs/OblivLib/graph/badge.svg)](https://codecov.io/gh/WeiqiNs/OblivLib)
 
 OblivLib implements oblivious RAM, oblivious maps and oblivious graphs for a client/server setting: the
-client holds the keys and runs the algorithm, and the server only stores encrypted data.
+client holds the keys and runs the algorithm, and an honest-but-curious server stores encrypted data. Replayed
+or swapped rows are not checked for.
 
 ## Schemes
 
@@ -37,9 +38,8 @@ branch coverage).
 ## Usage
 
 Everything is imported from `oblivlib`. Every scheme is built from its config (`PathOramConfig`,
-`AvlOmapConfig`, `GroveConfig`, ...). A config sets the size (`num_data`, `data_size`, and `key_size` for maps), the
-`client` that reaches the server, and optionally an `encryptor` and tuning options. Invalid settings raise
-when the config is created.
+`AvlOmapConfig`, `GroveConfig`, ...), which sets the size (`num_data`, `data_size`, and `key_size` for maps), the
+`client`, the `encryptor` (without one, the server sees plaintext) and tuning options. Invalid settings raise at once.
 
 ```python
 from oblivlib import AesGcm, AVLOmap, AvlOmapConfig, Client, PathOram, PathOramConfig
@@ -59,7 +59,7 @@ with Client.local() as client:
 Keys and values are bytes (ORAM keys are ints in `[0, num_data)`, graph vertices are ints); anything outside
 a scheme's limits raises `ContractError` before the server is touched.
 
-`Client.local()` runs the server in the same process. For a real deployment, run a server and connect to it.
+`Client.local()` runs the server in the same process. To deploy, run a server and connect.
 The server has no authentication, so bind it to a trusted network or put it behind an authenticated tunnel:
 
 ```python
